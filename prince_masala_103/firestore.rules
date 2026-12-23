@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function activeRole(roles) {
+      let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return profile.isActive == true && profile.role in roles;
+    }
+
+    match /users/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid
+        && resource.data.isActive == true
+        && resource.data.role in ['admin', 'cashier', 'reviewer'];
+    }
+
+    // Only the authenticated reviewer can use their own demo collections.
+    match /reviewSpaces/{uid}/{kind}/{docId} {
+      allow read, create, update: if request.auth != null && request.auth.uid == uid
+        && kind in ['items', 'shopRecords', 'bills'] && activeRole(['reviewer']);
+    }
+
+    match /bills/{billId} {
+      function validBill() {
+        let b = request.resource.data;
+        return billId.matches('[a-zA-Z0-9]{20}')
+          && b.keys().hasOnly(['customer','uid','employee','device','day','createdMs','totalPaise','items'])
+          && b.uid == request.auth.uid
+          && b.customer is string && b.customer.size() > 0 && b.customer.size() <= 250
+          && b.employee == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.name
+          && b.device is string && b.device.size() == 20
+          && b.day is string && b.day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+          && b.createdMs is int && b.createdMs > 0
+          && b.totalPaise is int && b.totalPaise > 0
+          && b.items is list && b.items.size() > 0 && b.items.size() <= 500;
+      }
+      allow read: if request.auth != null && activeRole(['admin']);
+      allow create: if request.auth != null && activeRole(['admin','cashier']) && validBill();
+      // A retry may only repeat the same document, byte-for-byte in field values.
+      allow update: if request.auth != null && activeRole(['admin','cashier'])
+          && resource.data.uid == request.auth.uid && request.resource.data == resource.data;
+    }
+
+    match /shopRecords/{recordId} {
+      function validRecord() {
+        let r = request.resource.data;
+        return r.keys().hasOnly(['kind','body','rev'])
+          && r.kind in ['workers','worker_hours','worker_advances','pending_bills','wages']
+          && r.body is string && r.body.size() > 0 && r.body.size() <= 100000
+          && r.rev is string && r.rev.matches('[0-9]+-[0-9]+');
+      }
+      allow read: if request.auth != null && activeRole(['admin']);
+      allow create: if request.auth != null && activeRole(['admin']) && validRecord();
+      allow update: if request.auth != null && activeRole(['admin']) && validRecord()
+        && request.resource.data.kind == resource.data.kind;
+    }
+
+    match /items/{itemId} {
+      allow read: if request.auth != null && activeRole(['admin', 'cashier']);
+      allow create, update: if request.auth != null && activeRole(['admin']);
+    }
+  }
+}
